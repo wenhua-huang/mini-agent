@@ -1,0 +1,146 @@
+[
+  {
+    "id": "oom-heap-001",
+    "category": "OOM 堆内存溢出",
+    "symptom": "java.lang.OutOfMemoryError: Java heap space，服务在流量高峰或大对象处理时崩溃重启",
+    "root_cause": "堆内存不足：可能是内存泄漏（集合/缓存只增不减、ThreadLocal 未 remove、静态集合持有对象）、堆参数 -Xmx 配置过小、或一次性加载超大结果集（无分页的全表查询）。",
+    "diagnose_commands": "jmap -histo:live <pid> | head -20 看占内存最多的对象；jmap -dump:live,format=b,file=heap.hprof <pid> 导出堆转储用 MAT/VisualVM 分析 GC Root；jstat -gcutil <pid> 1000 观察老年代占用与 Full GC 频率",
+    "fix": "先止血：调大 -Xmx 并保留现场 dump；根治：修复泄漏点（缓存加过期/上限、ThreadLocal 用完 remove、流处理替代全量加载）、SQL 加分页、引入堆外/分布式缓存分担；加 -XX:+HeapDumpOnOutOfMemoryError 便于下次自动留证。",
+    "keywords": ["OOM", "OutOfMemoryError", "heap", "内存泄漏", "JVM"]
+  },
+  {
+    "id": "oom-metaspace-002",
+    "category": "OOM 元空间溢出",
+    "symptom": "java.lang.OutOfMemoryError: Metaspace，频繁动态加载类（大量反射代理、热部署、动态脚本）后出现",
+    "root_cause": "元空间存类元数据，默认受 -XX:MaxMetaspaceSize 限制；类加载器泄漏（每次请求新建 ClassLoader 且无法卸载）、CGLIB/动态代理生成类过多是常见原因。",
+    "diagnose_commands": "jcmd <pid> GC.class_stats 统计各类占用（需特殊参数）；MAT 分析 hprof 里的 ClassLoader 实例数；arthas classloader 命令查看各加载器加载类数量",
+    "fix": "设置合理 -XX:MaxMetaspaceSize（如 256m/512m）；排查 ClassLoader 泄漏，确保废弃加载器可被 GC；避免在请求路径里反复创建动态代理/脚本引擎；限制热部署次数。",
+    "keywords": ["Metaspace", "OOM", "类加载", "ClassLoader", "动态代理"]
+  },
+  {
+    "id": "oom-thread-003",
+    "category": "无法创建 native 线程",
+    "symptom": "java.lang.OutOfMemoryError: unable to create new native thread，新建线程时报错",
+    "root_cause": "进程线程数超过操作系统限制（ulimit -u 的 max user processes）或内核 pid_max；常见于线程池无界队列+每次 new 线程、线程池配置 core/max 过大、线程泄漏（创建后不回收）。",
+    "diagnose_commands": "ulimit -u 查用户进程数上限；jstack <pid> | grep -c 'java.lang.Thread.State' 统计线程数；ps -eLf | grep <pid> | wc -l；cat /proc/sys/kernel/threads-max",
+    "fix": "用有界线程池（明确 core/max/有界队列/拒绝策略）替代无界创建；排查线程池泄漏；调大 ulimit -u 与 kernel.pid_max；降低单进程线程数，必要时拆服务。",
+    "keywords": ["native thread", "OOM", "线程池", "ulimit", "RejectedExecution"]
+  },
+  {
+    "id": "npe-004",
+    "category": "空指针异常 NPE",
+    "symptom": "java.lang.NullPointerException: Cannot invoke ... because xxx is null，业务接口在特定入参/数据缺失时 500",
+    "root_cause": "对可能为 null 的对象直接调方法/拆箱：远程调用返回 null 未判空、Map.get 未命中、数据库字段为空、链式调用中间对象缺失、包装类型自动拆箱为 null。",
+    "diagnose_commands": "看堆栈首帧定位具体行；结合 traceId 查入参与上游返回；本地复现该分支；开启 -XX:+ShowCodeDetailsInExceptionMessages（JDK14+）拿到更精确的 NPE 信息",
+    "fix": "入参和远程返回显式判空（Objects.requireNonNull 或 Optional）；Map.get 后用 containsKey/getOrDefault；数据库非空约束+默认值；用静态扫描（SpotBugs）提前发现；补边界单测。",
+    "keywords": ["NPE", "NullPointerException", "空指针", "判空", "Optional"]
+  },
+  {
+    "id": "conn-refused-005",
+    "category": "连接被拒绝",
+    "symptom": "java.net.ConnectException: Connection refused，调用下游服务/数据库/缓存时立即失败",
+    "root_cause": "目标端口没有进程监听（服务未启动/崩溃/正在重启）、端口或 IP 配错、目标服务监听 127.0.0.1 而非 0.0.0.0、防火墙/安全组主动 reject（区别于超时）。Connection refused 是内核明确回 RST，说明网络通但没人监听。",
+    "diagnose_commands": "telnet/nc -vz <host> <port> 测端口；ss -lntp | grep <port> 在目标机确认监听地址；检查目标服务进程与启动日志；核对配置中心的 host/port；curl -v 看连接阶段",
+    "fix": "恢复目标服务；修正 host/port 配置；让服务监听 0.0.0.0；放通安全组；客户端加熔断+重试+降级（如 Resilience4j），避免下游故障级联；做好启动依赖检查。",
+    "keywords": ["ConnectException", "Connection refused", "连接拒绝", "端口", "下游不可用"]
+  },
+  {
+    "id": "socket-timeout-006",
+    "category": "Socket 超时",
+    "symptom": "java.net.SocketTimeoutException: Read timed out / connect timed out，调用偶发或持续超时",
+    "root_cause": "Read timed out=连接已建但对方在超时窗口内没返回（下游慢、慢 SQL、GC 停顿、负载过高）；connect timed out=三次握手都完不成（网络丢包、防火墙 DROP 丢包、路由问题）。两者根因不同要分开排查。",
+    "diagnose_commands": "先分清 read 还是 connect timeout；查下游服务 RT/负载/GC 日志；慢查询日志定位慢 SQL；ping/mtr 查链路丢包；ss -s 看连接队列与重传；arthas monitor/watch 测方法耗时",
+    "fix": "Read 超时：优化下游慢查询/扩容/调合理的 readTimeout，加熔断降级；connect 超时：排查网络与防火墙 DROP 规则；设置连接池获取超时与总超时；上下游都加超时，杜绝无限等待导致线程堆积。",
+    "keywords": ["SocketTimeoutException", "timed out", "超时", "慢SQL", "GC停顿", "熔断"]
+  },
+  {
+    "id": "mysql-deadlock-007",
+    "category": "MySQL 死锁",
+    "symptom": "com.mysql.jdbc.exceptions...Deadlock found when trying to get lock; try restarting transaction，偶发事务回滚",
+    "root_cause": "多个事务以不同顺序锁定相同的行/间隙，形成等待环；InnoDB 主动检测死锁并回滚代价最小的事务。常见于批量更新顺序不一致、事务里混了远程调用导致持锁时间长、索引缺失使锁升级为间隙锁/表锁。",
+    "diagnose_commands": "SHOW ENGINE INNODB STATUS 看 LATEST DETECTED DEADLOCK 段，拿到两个事务持有的锁和等待的锁；开 innodb_print_all_deadlocks 记日志；information_schema.innodb_trx 查当前事务；explain 确认是否走索引",
+    "fix": "统一多事务的加锁顺序（如都按主键升序更新）；缩小事务、把远程调用移出事务；补齐索引避免锁升级；降低隔离级别或用乐观锁；应用侧捕获死锁异常做有限次重试（幂等前提下）。",
+    "keywords": ["MySQL", "deadlock", "死锁", "InnoDB", "行锁", "事务"]
+  },
+  {
+    "id": "mysql-pool-exhaust-008",
+    "category": "数据库连接池耗尽",
+    "symptom": "HikariPool ... Connection is not available, request timed out after 30000ms，请求大量排队后失败",
+    "root_cause": "连接池连接被占满未归还：慢 SQL 长时间占用、事务里有耗时调用导致连接不释放、连接泄漏（手动 getConnection 未 close）、池 maximumPoolSize 配太小、数据库端连接数打满。",
+    "diagnose_commands": "看 Hikari 指标 active/idle/pending 连接数；SHOW PROCESSLIST 看数据库端连接都在做什么；开 leakDetectionThreshold 定位泄漏栈；慢查询日志；arthas 看获取连接的方法耗时",
+    "fix": "优化慢 SQL 缩短占用时间；事务方法内禁止 RPC/HTTP 调用；修复连接泄漏（try-with-resources）；合理设置 maximumPoolSize 与 connectionTimeout；数据库侧调 max_connections；加连接等待监控告警。",
+    "keywords": ["HikariPool", "连接池耗尽", "Connection is not available", "连接泄漏", "慢SQL"]
+  },
+  {
+    "id": "redis-conn-009",
+    "category": "Redis 连接异常",
+    "symptom": "redis.clients.jedis.exceptions.JedisConnectionException: Could not get a resource from the pool，缓存操作失败",
+    "root_cause": "Redis 实例不可达/重启、连接池资源耗尽（maxTotal 过小或连接泄漏）、超时配置过短、maxclients 打满、网络抖动；NOAUTH 是没配密码，WRONGTYPE 是对 key 用了错误数据结构命令。",
+    "diagnose_commands": "redis-cli -h <host> ping 测连通；INFO clients 看 connected_clients 与 maxclients；客户端连接池指标 active/idle；检查密码与 timeout 配置；dmesg/系统日志看 OOM killer 是否杀了 redis",
+    "fix": "确认 Redis 存活与网络；调连接池 maxTotal/maxIdle 并修泄漏；设置合理 connection/so timeout；缓存调用包 try-catch 做降级（缓存不可用回源 DB 并限流，防击穿）；关键数据做多级缓存。",
+    "keywords": ["Redis", "JedisConnectionException", "连接池", "NOAUTH", "WRONGTYPE", "缓存降级"]
+  },
+  {
+    "id": "kafka-010",
+    "category": "Kafka 消费/生产异常",
+    "symptom": "org.apache.kafka...NotLeaderForPartition / KafkaException: Producer is closed，消息收发失败或积压",
+    "root_cause": "NotLeaderForPartition 多发生在 broker 重启/leader 重选举期间，客户端元数据未刷新；Producer closed 是生产者被误关闭后仍发送；消费积压常因消费速度跟不上、rebalance 频繁、poll 间隔超 max.poll.interval.ms。",
+    "diagnose_commands": "kafka-topics.sh --describe 看分区 leader/ISR；kafka-consumer-groups.sh --describe 看 LAG 积压；broker 日志 server.log 查重启/选举；客户端日志查 rebalance 频率与 poll 耗时",
+    "fix": "客户端配置重试与 metadata.max.age 让其自动刷新 leader；生产者生命周期交给单例容器管理别提前 close；增大 max.poll.records 控制单批处理量、把重处理异步化避免超时 rebalance；合理设 session/heartbeat 间隔；消费逻辑保证幂等。",
+    "keywords": ["Kafka", "NotLeaderForPartition", "rebalance", "消费积压", "LAG"]
+  },
+  {
+    "id": "thread-pool-reject-011",
+    "category": "线程池拒绝任务",
+    "symptom": "java.util.concurrent.RejectedExecutionException: Task ... rejected，高峰期异步任务被拒",
+    "root_cause": "线程池和有界队列都满了触发拒绝策略；队列/最大线程数配置小于峰值需求、任务执行变慢（依赖下游卡顿）导致堆积、或线程池被 shutdown 后仍提交任务。",
+    "diagnose_commands": "jstack 看工作线程都卡在哪；线程池监控 activeCount/queue.size/completedTaskCount/rejectCount；arthas 监控提交与执行方法耗时；确认线程池是否被误 shutdown",
+    "fix": "按峰值压测定 core/max/queue 容量；选择合适拒绝策略（CallerRunsSync 背压、或自定义落库补偿）；为慢依赖加超时熔断防任务卡死；关键异步任务改 MQ 削峰；监控 rejectCount 告警；不要在请求路径 shutdown 公共线程池。",
+    "keywords": ["RejectedExecutionException", "线程池", "拒绝策略", "有界队列", "背压"]
+  },
+  {
+    "id": "disk-full-012",
+    "category": "磁盘空间不足",
+    "symptom": "java.io.IOException: No space left on device，写日志/临时文件/数据库落盘失败",
+    "root_cause": "磁盘分区写满：日志文件无轮转无限增长、临时文件/堆 dump/导出文件堆积、数据文件膨胀、inode 耗尽（小文件过多，df -i 可见）。注意 df 看块、df -i 看 inode 两种满法。",
+    "diagnose_commands": "df -h 看分区使用率；df -i 看 inode；du -sh * | sort -h 逐层定位大目录；lsof | grep deleted 查已删但被进程占用未释放的文件；find / -xdev -type f -size +500M 找大文件",
+    "fix": "清理日志/临时文件（logrotate 或 logback RollingPolicy 配置轮转+保留期）；删大文件后对占用进程 reload/重启释放句柄；堆 dump 定期清理；扩容磁盘或挂载新盘；监控磁盘水位（80%/90% 告警）；临时目录单独分区。",
+    "keywords": ["No space left", "磁盘满", "inode", "日志轮转", "df", "du"]
+  },
+  {
+    "id": "fd-exhaust-013",
+    "category": "文件句柄耗尽",
+    "symptom": "java.io.IOException: Too many open files，新连接/打开文件失败",
+    "root_cause": "进程打开的文件描述符超过 ulimit -n 限制；Socket/文件/连接未关闭泄漏是主因（HTTP 客户端、文件流、数据库连接没 close），高并发下连接数暴涨也会触发。",
+    "diagnose_commands": "ulimit -n 查上限；lsof -p <pid> | wc -l 统计当前句柄；lsof -p <pid> | awk '{print $5}' | sort | uniq -c 看句柄类型分布；/proc/<pid>/limits 看进程实际限制",
+    "fix": "try-with-resources 确保流/连接关闭；修复 HTTP 客户端/连接池泄漏；调大 systemd LimitNOFILE 与 /etc/security/limits.conf；监控进程 FD 使用率；排查未关闭的 Channel/Socket。",
+    "keywords": ["Too many open files", "文件句柄", "ulimit -n", "资源泄漏", "lsof"]
+  },
+  {
+    "id": "ssl-handshake-014",
+    "category": "SSL/TLS 握手失败",
+    "symptom": "javax.net.ssl.SSLHandshakeException: PKIX path building failed，调用 HTTPS 接口建连失败",
+    "root_cause": "JVM 信任库（cacerts）里没有服务端证书的签发 CA（自签名证书、私有 CA、证书过期/主机名不匹配）；客户端与服务端 TLS 版本/加密套件协商不一致也会握手失败。",
+    "diagnose_commands": "openssl s_client -connect host:443 -showcerts 看证书链与有效期；keytool -list -keystore $JAVA_HOME/lib/security/cacerts 查信任 CA；-Djavax.net.debug=ssl,handshake 开调试看握手细节；核对系统时间（时间错会判定证书过期）",
+    "fix": "把服务端根 CA 导入 cacerts（keytool -importcert）；更新过期证书；统一 TLS 版本（禁用老的 SSLv3/TLS1.0）；不要用 trust-all 的危险 X509TrustManager 绕过（生产安全红线）；证书续签纳入监控。",
+    "keywords": ["SSLHandshakeException", "PKIX", "证书", "TLS", "cacerts", "握手"]
+  },
+  {
+    "id": "stack-overflow-015",
+    "category": "栈溢出",
+    "symptom": "java.lang.StackOverflowError，递归调用或深层方法链时崩溃",
+    "root_cause": "线程栈深度超过 -Xss 限制：无限/过深递归（缺少正确终止条件、循环引用的递归）、方法调用链极深。与 OOM 不同，这是栈帧超限，单线程问题。",
+    "diagnose_commands": "看堆栈重复出现的方法（递归点一目了然）；jstack 抓线程栈定位循环；审查递归终止条件与数据结构是否有环",
+    "fix": "修正递归终止条件、破除循环引用；能用迭代/显式栈（Deque）就不用深递归；确需深栈再适度调 -Xss（默认通常 512k/1m，调大会减少可建线程数，治标不治本）；补递归深度边界单测。",
+    "keywords": ["StackOverflowError", "栈溢出", "递归", "Xss", "循环引用"]
+  },
+  {
+    "id": "duplicate-key-016",
+    "category": "唯一键冲突",
+    "symptom": "org.springframework.dao.DuplicateKeyException: Duplicate entry 'xxx' for key 'uk_xxx'，插入/更新时报错",
+    "root_cause": "写入违反唯一索引：并发请求生成了相同业务键（如订单号/幂等号生成碰撞）、重复提交、数据迁移未去重、唯一索引设计与业务规则不符。",
+    "diagnose_commands": "SHOW CREATE TABLE 看唯一索引定义；查冲突字段的现有数据 SELECT ... WHERE uk=?；审查 ID 生成策略（是否用了易碰撞的时间戳/随机数）；查应用日志是否重复提交",
+    "fix": "业务键用全局唯一 ID（雪花算法/UUID/数据库序列）；接口加幂等键+防重表；捕获 DuplicateKeyException 转幂等成功或友好提示而非 500；数据迁移先 distinct 去重；并发插入用 INSERT IGNORE/ON DUPLICATE KEY 按语义选择。",
+    "keywords": ["DuplicateKeyException", "Duplicate entry", "唯一键", "幂等", "主键冲突"]
+  }
+]
