@@ -65,9 +65,11 @@ implemented by hand and backed by an offline test, rather than imported from a f
 
 ### Test scale (measured, not estimated)
 
-- **26** `test_*.py` files — **25** self-contained assertion suites plus 1 mock-server fixture
-  (`mcp/test_server_oauth.py`, a `serve_forever` harness the OAuth flow test depends on).
-- **347** `expect(...)` assertions (plus 32 bare `assert` statements, 379 total; counted by AST on 2026-11-10). All 25
+- **28** `test_*.py` files — 26 self-contained test suites, 1 mock-server fixture
+  (`mcp/test_server_oauth.py`, a `serve_forever` harness the OAuth flow test depends on),
+  and 1 minimal stdio MCP server used as a test peer (`mcp/test_server.py`).
+- **347** `expect(...)` assertions (plus 32 bare `assert` statements, 379 total; counted by AST on 2026-12-06),
+  alongside 20 `unittest` cases in `apps/logdiag` (a separate unittest style, counted independently). All 26
   suites pass offline; the OAuth flow passes once its fixture server is started.
 - Live model runs use Alibaba Bailian `qwen-plus` over an OpenAI-compatible API and cost real
   tokens, so they are kept separate from the zero-token offline regression suites.
@@ -84,6 +86,9 @@ cd loop && for t in test_*.py; do python "$t"; done; cd ..
 # MCP OAuth flow needs its mock server first (two terminals):
 python mcp/test_server_oauth.py      # terminal 1: fixture on :9000
 python mcp/test_oauth_flow.py        # terminal 2: full discovery→register→auth→call flow
+
+# apps/logdiag suites (unittest style):
+python -m unittest apps.logdiag.test_parser apps.logdiag.test_knowledge
 
 # Live model run requires loop/.env with DASHSCOPE_API_KEY / DASHSCOPE_BASE_URL
 # (this file is git-ignored and is never committed):
@@ -141,9 +146,11 @@ python loop/mini_agent.py <project_dir> "<task>" [trace.jsonl]
 
 ### 测试规模（实测，非估算）
 
-- **26** 个 `test_*.py` 文件：**25** 个自包含断言套件 + 1 个模拟服务器夹具
-  （`mcp/test_server_oauth.py`，OAuth 流程测试依赖的 `serve_forever` 服务）。
-- **347** 条 `expect(...)` 断言（另有 32 条裸 `assert`，合计 379；2026-11-10 用 AST 逐文件清点）。25 个套件离线全绿；
+- **28** 个 `test_*.py` 文件：26 个自包含测试套件 + 1 个模拟服务器夹具
+  （`mcp/test_server_oauth.py`，OAuth 流程测试依赖的 `serve_forever` 服务）
+  + 1 个作为测试对端的最小 stdio MCP server（`mcp/test_server.py`）。
+- **347** 条 `expect(...)` 断言（另有 32 条裸 `assert`，合计 379；2026-12-06 用 AST 逐文件清点），
+  另有 `apps/logdiag` 的 20 个 `unittest` 用例（断言风格不同，单独统计）。26 个套件离线全绿；
   OAuth 流程在夹具服务器启动后通过。
 - 真模型联调用阿里百炼 `qwen-plus`（OpenAI 兼容协议）、真实计费，与零 token 的离线回归
   套件严格分开。
@@ -160,6 +167,9 @@ cd loop && for t in test_*.py; do python "$t"; done; cd ..
 # MCP OAuth 流程需先启动模拟服务器（两个终端）：
 python mcp/test_server_oauth.py      # 终端1：:9000 夹具
 python mcp/test_oauth_flow.py        # 终端2：发现→注册→授权→调用 全流程
+
+# apps/logdiag 套件（unittest 风格）：
+python -m unittest apps.logdiag.test_parser apps.logdiag.test_knowledge
 
 # 真模型运行需在 loop/.env 配置 DASHSCOPE_API_KEY / DASHSCOPE_BASE_URL
 # （该文件已被 git-ignore，绝不入库）：
